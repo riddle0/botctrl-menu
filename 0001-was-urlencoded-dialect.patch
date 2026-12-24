@@ -1,0 +1,107 @@
+--- a/botctrl
++++ b/botctrl
+@@ -438,6 +438,22 @@
+   printf '}\n'
+ }
+ 
++# Convert a Corrade WAS-script (x-www-form-urlencoded) response into a JSON
++# object so botctrl's downstream jq processing keeps working. Falls back to
++# the raw text if python3 is unavailable.
++was2json() {
++  python3 -c '
++import sys, urllib.parse, json
++d = {}
++for p in sys.stdin.read().split("&"):
++    if not p:
++        continue
++    k, _, v = p.partition("=")
++    d[urllib.parse.unquote_plus(k)] = urllib.parse.unquote_plus(v)
++print(json.dumps(d))
++' 2>/dev/null || cat
++}
++
+ send_corrade_request() {
+   local cmd="$1"
+   [ "${cmd}" ] || {
+@@ -739,47 +755,52 @@
+     erro "Corrade bot URL not set!"
+     usage brief
+   }
++  # Select how we talk to the Corrade HTTP service:
++  #   "json"       -> HTTP service configured for JSON ScriptLanguage (default)
++  #   "urlencoded" -> native WAS script language (x-www-form-urlencoded) in/out
++  [ "${CORRADE_HTTP_FORM}" ] || CORRADE_HTTP_FORM="json"
++  if [ "${CORRADE_HTTP_FORM}" == "urlencoded" ]; then
++    HTTP_CTYPE="application/x-www-form-urlencoded"
++    HTTP_ACCEPT="application/x-www-form-urlencoded"
++    FULLBODY="$(printf '{%s,%s}' "${COMMON}" "${COMMAND}" \
++      | jq -r 'to_entries | map(.key + "=" + ((.value|tostring)|@uri)) | join("&")')"
++  else
++    HTTP_CTYPE="application/json"
++    HTTP_ACCEPT="application/json"
++    FULLBODY="$(printf '{\n%s,\n%s\n}' "${COMMON}" "${COMMAND}")"
++  fi
+   if [ "${dryrun}" ]; then
+-    echo "curl ${verb} -X POST ${CORRADE_BOT_URL} \
+-          -H \"Accept: application/json\" \
+-          -H \"Content-Type: application/json\" \
+-          -d \"{
+-            ${COMMON},
+-            ${COMMAND}
+-          }\""
++    echo "curl ${verb} -X POST ${CORRADE_BOT_URL} -H \"Accept: ${HTTP_ACCEPT}\" -H \"Content-Type: ${HTTP_CTYPE}\" -d '${FULLBODY}'"
+   else
+-    if [ "${have_jq}" ]; then
++    if [ "${CORRADE_HTTP_FORM}" == "urlencoded" ]; then
++      # Native WAS: POST urlencoded, response is key=value -> convert to JSON.
++      curl -s ${verb} -X POST "${CORRADE_BOT_URL}" \
++           -H "Accept: ${HTTP_ACCEPT}" \
++           -H "Content-Type: ${HTTP_CTYPE}" \
++           -d "${FULLBODY}" | was2json
++    elif [ "${have_jq}" ]; then
+       case "${cmd}" in
+         get_outfit*)
+           local outfit_type="current"
+           echo "${cmd}" | grep get_outfits >/dev/null && outfit_type="outfits"
+-          curl ${verb} -X POST ${CORRADE_BOT_URL} \
+-               -H "Accept: application/json" \
+-               -H "Content-Type: application/json" \
+-               -d "{
+-                 ${COMMON},
+-                 ${COMMAND}
+-               }" | jq -r '.data[]' | fixup_Outfits_JSON "${outfit_type}" | \
++          curl -s ${verb} -X POST "${CORRADE_BOT_URL}" \
++               -H "Accept: ${HTTP_ACCEPT}" \
++               -H "Content-Type: ${HTTP_CTYPE}" \
++               -d "${FULLBODY}" | jq -r '.data[]' | fixup_Outfits_JSON "${outfit_type}" | \
+                     jq 'del(.outfits[] | select(.name == "BotControlCommandDummyPlaceholder"))'
+           ;;
+         *)
+-          curl ${verb} -X POST ${CORRADE_BOT_URL} \
+-               -H "Accept: application/json" \
+-               -H "Content-Type: application/json" \
+-               -d "{
+-                 ${COMMON},
+-                 ${COMMAND}
+-               }" | jq -r .
++          curl -s ${verb} -X POST "${CORRADE_BOT_URL}" \
++               -H "Accept: ${HTTP_ACCEPT}" \
++               -H "Content-Type: ${HTTP_CTYPE}" \
++               -d "${FULLBODY}" | jq -r .
+           ;;
+       esac
+     else
+-      curl ${verb} -X POST ${CORRADE_BOT_URL} \
+-           -H "Accept: application/json" \
+-           -H "Content-Type: application/json" \
+-           -d "{
+-             ${COMMON},
+-             ${COMMAND}
+-           }"
++      curl -s ${verb} -X POST "${CORRADE_BOT_URL}" \
++           -H "Accept: ${HTTP_ACCEPT}" \
++           -H "Content-Type: ${HTTP_CTYPE}" \
++           -d "${FULLBODY}"
+     fi
+   fi
+ }
